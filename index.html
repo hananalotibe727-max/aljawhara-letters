@@ -68,6 +68,11 @@ h1{
 .btn:active{transform:translateY(5px);box-shadow:0 3px 0 #c98200,0 6px 14px rgba(0,0,0,.3)}
 .btn.alt{background:linear-gradient(135deg,var(--teal),#20a99c);color:#fff;box-shadow:0 8px 0 #157a70,0 14px 30px rgba(0,0,0,.3);font-size:18px;padding:12px 28px}
 .btn.alt:active{box-shadow:0 3px 0 #157a70}
+.btn.voice{background:linear-gradient(135deg,#9b5de5,#f15bb5);color:#fff;box-shadow:0 8px 0 #7b2cbf,0 14px 30px rgba(0,0,0,.3);font-size:18px;padding:12px 28px}
+.btn.voice:active{box-shadow:0 3px 0 #7b2cbf}
+.btn.voice.playing{background:linear-gradient(135deg,#ff4d6d,#ff758f);box-shadow:0 8px 0 #c9184a,0 0 0 6px rgba(255,77,109,.28);animation:pulseVoice 1.2s infinite ease-in-out}
+.btn.voice.playing:active{box-shadow:0 3px 0 #c9184a}
+@keyframes pulseVoice{0%,100%{transform:scale(1)}50%{transform:scale(1.04)}}
 .btn.ghost{background:#fff;color:#3a86ff;box-shadow:0 6px 0 #b9d4ff;border:none;font-size:17px;padding:10px 24px}
 .btn.ghost:active{box-shadow:0 2px 0 #b9d4ff}
 
@@ -177,8 +182,9 @@ footer{position:relative;z-index:1;text-align:center;color:#5a4a8a;font-weight:7
     </div>
 
     <div class="actions" id="lActions" style="display:none">
-      <button class="btn alt" onclick="party()">🎉 احتفلي!</button>
-      <button class="btn ghost" onclick="go('names')">📬 رسالة أخرى</button>
+      <button class="btn voice" id="speakBtn" type="button" onclick="toggleVoice()">🔊 استمعي لرسالتكِ</button>
+      <button class="btn alt" type="button" onclick="party()">🎉 احتفلي!</button>
+      <button class="btn ghost" type="button" onclick="go('names')">📬 رسالة أخرى</button>
     </div>
   </div>
 </section>
@@ -361,12 +367,158 @@ const PALETTE = [
 
 /* ===== Screen Navigation ===== */
 let openTimer = null;
+let currentStudent = null;
+let currentIndex = -1;
+
+/* ===== Audio Effects & Voice Reader ===== */
+let audioCtx = null;
+const voiceAudio = new Audio();
+voiceAudio.preload = "auto";
+let isSpeaking = false;
+
+function getAudioCtx() {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+    if (!audioCtx) audioCtx = new Ctx();
+    if (audioCtx.state === "suspended") audioCtx.resume();
+    return audioCtx;
+  } catch (e) {
+    return null;
+  }
+}
+
+function playTone(freq, startOffset, duration, gainPeak, type) {
+  const ctx = getAudioCtx();
+  if (!ctx) return;
+  try {
+    const now = ctx.currentTime + startOffset;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = type || "sine";
+    osc.frequency.setValueAtTime(freq, now);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(gainPeak || 0.12, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + duration + 0.02);
+  } catch (e) {}
+}
+
+function playTapSound() {
+  playTone(523.25, 0, 0.14, 0.1, "triangle");
+  playTone(659.25, 0.06, 0.16, 0.1, "triangle");
+}
+
+function playRevealChime() {
+  [523.25, 659.25, 783.99, 1046.5].forEach((f, idx) => {
+    playTone(f, idx * 0.09, 0.35, 0.11, "sine");
+  });
+}
+
+function playPartyChime() {
+  [587.33, 739.99, 880, 1174.66].forEach((f, idx) => {
+    playTone(f, idx * 0.06, 0.25, 0.1, "triangle");
+  });
+}
+
+function setSpeakUI(playing) {
+  isSpeaking = playing;
+  const btn = document.getElementById("speakBtn");
+  if (!btn) return;
+  if (playing) {
+    btn.classList.add("playing");
+    btn.textContent = "⏹ إيقاف الصوت";
+  } else {
+    btn.classList.remove("playing");
+    btn.textContent = "🔊 استمعي لرسالتكِ";
+  }
+}
+
+function stopVoice() {
+  try {
+    voiceAudio.pause();
+    voiceAudio.currentTime = 0;
+  } catch (e) {}
+  try {
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+  } catch (e) {}
+  setSpeakUI(false);
+}
+
+function speakFallback(student) {
+  if (!("speechSynthesis" in window) || !student) {
+    setSpeakUI(false);
+    return;
+  }
+  try {
+    window.speechSynthesis.cancel();
+    const text = "إلى البطلة " + student.name + ". " + student.msg + " مع حبي وفخري، المعلمة الجوهرة البقمي.";
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = "ar-SA";
+    utter.rate = 0.95;
+    const voices = window.speechSynthesis.getVoices();
+    const arVoice = voices.find((v) => v.lang && v.lang.toLowerCase().startsWith("ar"));
+    if (arVoice) utter.voice = arVoice;
+    utter.onstart = () => setSpeakUI(true);
+    utter.onend = () => setSpeakUI(false);
+    utter.onerror = () => setSpeakUI(false);
+    setSpeakUI(true);
+    window.speechSynthesis.speak(utter);
+  } catch (e) {
+    setSpeakUI(false);
+  }
+}
+
+voiceAudio.addEventListener("ended", () => setSpeakUI(false));
+voiceAudio.addEventListener("error", () => {
+  if (isSpeaking && currentStudent) {
+    speakFallback(currentStudent);
+  } else {
+    setSpeakUI(false);
+  }
+});
+
+function playVoice(isAuto) {
+  if (!currentStudent || currentIndex < 0) return;
+  stopVoice();
+  const audioSrc = "audio/student-" + String(currentIndex + 1).padStart(2, "0") + ".mp3";
+  if (!voiceAudio.src || !voiceAudio.src.endsWith(audioSrc)) {
+    voiceAudio.src = audioSrc;
+  }
+  voiceAudio.currentTime = 0;
+  setSpeakUI(true);
+  const p = voiceAudio.play();
+  if (p && typeof p.catch === "function") {
+    p.catch((err) => {
+      // Autoplay blocked by mobile browser: let user tap the button cleanly
+      if (isAuto && err && err.name === "NotAllowedError") {
+        setSpeakUI(false);
+      } else if (!isAuto) {
+        speakFallback(currentStudent);
+      } else {
+        setSpeakUI(false);
+      }
+    });
+  }
+}
+
+function toggleVoice() {
+  if (isSpeaking) {
+    stopVoice();
+  } else {
+    playVoice(false);
+  }
+}
 
 function go(id) {
   if (openTimer) {
     clearTimeout(openTimer);
     openTimer = null;
   }
+  stopVoice();
   document.querySelectorAll(".screen").forEach((s) => s.classList.remove("active"));
   document.getElementById(id).classList.add("active");
   window.scrollTo({ top: 0, behavior: "smooth" });
@@ -375,6 +527,15 @@ function go(id) {
 /* ===== Open Student Letter ===== */
 function openLetter(student, index) {
   go("letter");
+  currentStudent = student;
+  currentIndex = index;
+  playTapSound();
+
+  // Preload this student's Arabic voice MP3 immediately on click
+  const audioSrc = "audio/student-" + String(index + 1).padStart(2, "0") + ".mp3";
+  voiceAudio.src = audioSrc;
+  voiceAudio.load();
+
   const opening = document.getElementById("opening");
   const paper = document.getElementById("paper");
   const actions = document.getElementById("lActions");
@@ -417,7 +578,9 @@ function openLetter(student, index) {
     opening.style.display = "none";
     paper.style.display = "block";
     actions.style.display = "flex";
-    party();
+    playRevealChime();
+    party(true);
+    playVoice(true);
     openTimer = null;
   }, 1450);
 }
@@ -440,7 +603,8 @@ const CONFETTI_COLORS = [
   "#3a86ff", "#8338ec", "#ff9ff3", "#48dbfb"
 ];
 
-function party() {
+function party(silent) {
+  if (!silent) playPartyChime();
   const originX = canvas.width / 2;
   const originY = Math.min(canvas.height * 0.32, 260);
   for (let i = 0; i < 120; i++) {
